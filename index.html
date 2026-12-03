@@ -111,6 +111,9 @@
         <button onclick="switchTab('exam-room')" class="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 font-bold text-sm flex items-center gap-2 shadow-lg transition">
           <i data-lucide="play-circle" class="w-4 h-4"></i> Vào Thi Thử Ngay
         </button>
+        <button onclick="publishCurrentExamForStudents()" class="px-4 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-sm flex items-center gap-2 shadow-lg transition">
+          <i data-lucide="share-2" class="w-4 h-4"></i> Giao Đề & Copy Link HS
+        </button>
         <button onclick="switchTab('ai-generator')" class="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-semibold text-sm flex items-center gap-2 backdrop-blur transition">
           <i data-lucide="wand-2" class="w-4 h-4"></i> Tạo Đề Mới Bằng AI
         </button>
@@ -635,6 +638,42 @@ WHERE T.GiaVe >= 200000;</code></pre>
     </div>
   </div>
 
+  <!-- MODAL CHIA SẺ LINK ĐỀ THI CHO HỌC SINH -->
+  <div id="student-link-modal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <h3 class="font-extrabold text-lg text-slate-900 flex items-center gap-2">
+          <i data-lucide="share-2" class="w-5 h-5 text-emerald-600"></i> Link Đề Thi Dành Cho Học Sinh
+        </h3>
+        <button onclick="document.getElementById('student-link-modal').classList.add('hidden')" class="text-slate-400 hover:text-slate-600">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+        <p class="font-bold">✅ Đã đồng bộ đề "<span id="shared-exam-title"></span>" (Mã: <span id="shared-exam-code"></span>) lên Firebase!</p>
+        <p>Đường link bên dưới đã nhúng sẵn địa chỉ Firebase của thầy/cô. Khi học sinh mở link trên điện thoại hoặc máy tính bất kỳ, hệ thống sẽ <strong>tự động nạp đúng đề mới nhất</strong>.</p>
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-700 mb-1">Đường dẫn gửi cho học sinh (Zalo / Azota / Google Classroom):</label>
+        <div class="flex gap-2">
+          <input type="text" id="student-share-url-input" readonly class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-800">
+          <button onclick="copyStudentShareUrl()" class="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs shrink-0 flex items-center gap-1.5">
+            <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Link
+          </button>
+        </div>
+        <p id="student-link-warning" class="hidden text-[11px] text-amber-700 mt-1.5 font-medium">
+          ⚠️ Lưu ý: Bạn đang mở tệp nội bộ (<code>file:///</code>). Hãy tải tệp HTML này lên host (GitHub Pages / Vercel / Netlify) để gửi link qua mạng cho học sinh nhé!
+        </p>
+      </div>
+
+      <div class="flex justify-end pt-2 border-t border-slate-100">
+        <button onclick="document.getElementById('student-link-modal').classList.add('hidden')" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Đóng</button>
+      </div>
+    </div>
+  </div>
+
   <!-- JAVASCRIPT APPLICATION LOGIC -->
   <script>
     // 1. DỮ LIỆU ĐỀ THI MẪU CHUẨN CẤU TRÚC 2026 (24 CÂU PHẦN I + 6 CÂU PHẦN II)
@@ -1057,12 +1096,14 @@ WHERE T.GiaVe >= 200000;</code></pre>
     }
 
     // INITIALIZATION
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
+      applyFirebaseParamsFromURL();
       loadSettingsFromStorage();
       renderExam();
       renderJSONEditor();
       renderWordPreview();
-      initExamBank();
+      await initExamBank();
+      await syncActiveExamForStudentIfNeeded();
       startTimer();
       if (window.lucide) lucide.createIcons();
     });
@@ -1668,6 +1709,7 @@ Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdo
         currentExam = newExam;
         saveCurrentExamToStorage();
         await saveExamItemToBank(newExam, 'GEMINI_AI', `Gemini AI (${usedModelName})`);
+        await publishExamToFirebaseActiveSlot(newExam);
         renderJSONEditor();
         renderWordPreview();
         resetExam();
@@ -2046,7 +2088,175 @@ Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdo
       }
     }
 
-    function loadBankExamToRoom(itemId) {
+    function applyFirebaseParamsFromURL() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const fbUrl = params.get('fb');
+        const fbCol = params.get('col');
+        const fbType = params.get('type');
+        const examId = params.get('examId');
+        if (fbUrl) {
+          localStorage.setItem('tinhoc_fb_endpoint', fbUrl.trim().replace(/\/+$/, ''));
+          localStorage.setItem('tinhoc_fb_type', fbType || 'RTDB');
+          if (fbCol) localStorage.setItem('tinhoc_fb_collection', fbCol.trim());
+        }
+        if (examId) {
+          sessionStorage.setItem('tinhoc_target_exam_id', examId.trim());
+        }
+      } catch (e) {}
+    }
+
+    async function publishExamToFirebaseActiveSlot(examObj, itemId = '') {
+      const cfg = getFirebaseConfig();
+      if (!cfg.endpoint) return false;
+      const payload = {
+        examId: itemId || ('active_' + Date.now()),
+        updatedAt: new Date().toISOString(),
+        teacher: localStorage.getItem('tinhoc_teacher') || 'Tổ Tin Học THPT Lào Cai',
+        school: localStorage.getItem('tinhoc_school') || 'TRƯỜNG THPT LÀO CAI',
+        examData: JSON.parse(JSON.stringify(examObj))
+      };
+
+      try {
+        if (cfg.type === 'RTDB') {
+          const base = cfg.endpoint.startsWith('http') ? cfg.endpoint : `https://${cfg.endpoint}`;
+          const url = `${base}/${encodeURIComponent(cfg.collection)}_active.json${cfg.token ? `?auth=${encodeURIComponent(cfg.token)}` : ''}`;
+          const res = await fetch(url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          return res.ok;
+        } else {
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.endpoint)}/databases/(default)/documents/${encodeURIComponent(cfg.collection)}_active/current`;
+          const headers = { 'Content-Type': 'application/json' };
+          if (cfg.token) headers['Authorization'] = `Bearer ${cfg.token}`;
+          const res = await fetch(url, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({
+              fields: {
+                examId: { stringValue: payload.examId },
+                updatedAt: { stringValue: payload.updatedAt },
+                teacher: { stringValue: payload.teacher },
+                school: { stringValue: payload.school },
+                payloadJson: { stringValue: JSON.stringify(payload.examData) }
+              }
+            })
+          });
+          return res.ok;
+        }
+      } catch (e) {
+        console.warn('Lỗi đẩy đề active lên Firebase:', e);
+        return false;
+      }
+    }
+
+    async function syncActiveExamForStudentIfNeeded() {
+      const cfg = getFirebaseConfig();
+      if (!cfg.endpoint) return;
+      const targetExamId = sessionStorage.getItem('tinhoc_target_exam_id');
+
+      if (targetExamId) {
+        const found = examBankItems.find(it => it.id === targetExamId);
+        if (found && found.examData) {
+          currentExam = JSON.parse(JSON.stringify(found.examData));
+          saveCurrentExamToStorage();
+          renderJSONEditor();
+          renderWordPreview();
+          resetExam();
+          return;
+        }
+      }
+
+      try {
+        let activeData = null;
+        if (cfg.type === 'RTDB') {
+          const base = cfg.endpoint.startsWith('http') ? cfg.endpoint : `https://${cfg.endpoint}`;
+          const url = `${base}/${encodeURIComponent(cfg.collection)}_active.json${cfg.token ? `?auth=${encodeURIComponent(cfg.token)}` : ''}`;
+          const res = await fetch(url);
+          if (res.ok) activeData = await res.json();
+        } else {
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.endpoint)}/databases/(default)/documents/${encodeURIComponent(cfg.collection)}_active/current`;
+          const headers = cfg.token ? { 'Authorization': `Bearer ${cfg.token}` } : {};
+          const res = await fetch(url, { headers });
+          if (res.ok) {
+            const doc = await res.json();
+            const f = doc.fields || {};
+            if (f.payloadJson?.stringValue) {
+              activeData = {
+                teacher: f.teacher?.stringValue,
+                school: f.school?.stringValue,
+                examData: JSON.parse(f.payloadJson.stringValue)
+              };
+            }
+          }
+        }
+
+        if (activeData && activeData.examData && Array.isArray(activeData.examData.part1)) {
+          if (activeData.teacher) {
+            localStorage.setItem('tinhoc_teacher', activeData.teacher);
+            document.getElementById('display-teacher-name').innerText = activeData.teacher;
+          }
+          if (activeData.school) localStorage.setItem('tinhoc_school', activeData.school);
+          currentExam = activeData.examData;
+          saveCurrentExamToStorage();
+          renderJSONEditor();
+          renderWordPreview();
+          resetExam();
+        }
+      } catch (e) {
+        console.warn('Không tải được đề active từ Firebase:', e);
+      }
+    }
+
+    function showStudentShareModal(examObj, itemId = '') {
+      const cfg = getFirebaseConfig();
+      const baseUrl = window.location.href.split('?')[0].split('#')[0];
+      const urlObj = new URL(baseUrl);
+      if (cfg.endpoint) {
+        urlObj.searchParams.set('fb', cfg.endpoint);
+        urlObj.searchParams.set('type', cfg.type);
+        urlObj.searchParams.set('col', cfg.collection);
+      }
+      if (itemId) {
+        urlObj.searchParams.set('examId', itemId);
+      }
+      document.getElementById('shared-exam-title').innerText = examObj.title || 'Đề thi Tin học';
+      document.getElementById('shared-exam-code').innerText = examObj.code || '0000';
+      document.getElementById('student-share-url-input').value = urlObj.toString();
+
+      const warnEl = document.getElementById('student-link-warning');
+      if (baseUrl.startsWith('file://')) warnEl.classList.remove('hidden');
+      else warnEl.classList.add('hidden');
+
+      document.getElementById('student-link-modal').classList.remove('hidden');
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function copyStudentShareUrl() {
+      const inp = document.getElementById('student-share-url-input');
+      inp.select();
+      document.execCommand('copy');
+      alert('Đã sao chép đường link đề thi! Bạn có thể dán gửi ngay cho học sinh.');
+    }
+
+    async function publishCurrentExamForStudents() {
+      const cfg = getFirebaseConfig();
+      if (!cfg.endpoint) {
+        alert('Bạn chưa cấu hình Firebase! Hãy nhập URL Firebase trước để đồng bộ đề cho học sinh.');
+        openSettingsModal();
+        return;
+      }
+      const ok = await publishExamToFirebaseActiveSlot(currentExam);
+      if (ok) {
+        showStudentShareModal(currentExam);
+      } else {
+        alert('Không thể cập nhật đề lên Firebase. Hãy kiểm tra lại đường dẫn Firebase Realtime Database hoặc Rules!');
+      }
+    }
+
+    async function loadBankExamToRoom(itemId, shareToStudents = false) {
       const found = examBankItems.find(it => it.id === itemId);
       if (!found || !found.examData) return;
       currentExam = JSON.parse(JSON.stringify(found.examData));
@@ -2055,7 +2265,16 @@ Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdo
       renderWordPreview();
       resetExam();
       switchTab('exam-room');
-      alert(`Đã nạp "${currentExam.title}" (Mã đề: ${currentExam.code}) vào Phòng thi thử!`);
+
+      const cfg = getFirebaseConfig();
+      if (cfg.endpoint) {
+        await publishExamToFirebaseActiveSlot(currentExam, itemId);
+      }
+      if (shareToStudents) {
+        showStudentShareModal(currentExam, itemId);
+      } else {
+        alert(`Đã nạp "${currentExam.title}" (Mã đề: ${currentExam.code}) vào Phòng thi thử${cfg.endpoint ? ' và cập nhật làm đề mới nhất trên Firebase' : ''}!`);
+      }
     }
 
     function setBankFilter(filterType) {
@@ -2132,9 +2351,12 @@ Trả về DUY NHẤT một đối tượng JSON hợp lệ (không bọc markdo
               </div>
             </div>
 
-            <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-              <button onclick="loadBankExamToRoom('${item.id}')" class="flex-1 py-2 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition">
-                <i data-lucide="play" class="w-3.5 h-3.5"></i> Nạp thi ngay
+            <div class="pt-3 border-t border-slate-100 flex items-center justify-between gap-1.5">
+              <button onclick="loadBankExamToRoom('${item.id}', false)" class="flex-1 py-2 px-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-xs flex items-center justify-center gap-1 transition">
+                <i data-lucide="play" class="w-3.5 h-3.5"></i> Nạp thi
+              </button>
+              <button onclick="loadBankExamToRoom('${item.id}', true)" title="Đặt làm đề thi chính thức trên Firebase và copy link gửi học sinh" class="flex-1 py-2 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-900 font-extrabold text-xs flex items-center justify-center gap-1 transition">
+                <i data-lucide="send" class="w-3.5 h-3.5"></i> Giao HS & Link
               </button>
               <button onclick="deleteExamFromBank('${item.id}')" title="Xóa đề này" class="p-2 rounded-xl border border-slate-200 hover:bg-rose-50 hover:border-rose-300 text-rose-600 transition">
                 <i data-lucide="trash-2" class="w-4 h-4"></i>
